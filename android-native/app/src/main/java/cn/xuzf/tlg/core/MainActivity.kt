@@ -63,6 +63,7 @@ private val AmberC = Color(0xFFFFCF6B)
 @Composable
 fun AppRoot() {
     val context = LocalContext.current
+    cn.xuzf.tlg.core.diag.DiagLog.init(context)
     val params = remember { ParamStore(context) }
     val alert = remember { AlertManager(context) }
     val analyzer = remember { FrameAnalyzer() }
@@ -118,6 +119,7 @@ fun CameraScreen(params: ParamStore, alert: AlertManager, analyzer: FrameAnalyze
     var inferMs by remember { mutableStateOf(0) }
     var fps by remember { mutableStateOf(0) }
     var box by remember { mutableStateOf<FrameAnalyzer.FrameResult?>(null) }
+    var cameraError by remember { mutableStateOf<String?>(null) }
     var lastFire by remember { mutableStateOf(0L) }
     var sameDir by remember { mutableStateOf(0) }
     var pSmooth by remember { mutableStateOf(0.5f) }
@@ -179,18 +181,32 @@ fun CameraScreen(params: ParamStore, alert: AlertManager, analyzer: FrameAnalyze
     // 相机绑定
     LaunchedEffect(hasCam) {
         if (!hasCam) return@LaunchedEffect
-        val provider = ProcessCameraProvider.getInstance(context).get()
-        val preview = Preview.Builder().build().also {
-            it.setSurfaceProvider(previewView.surfaceProvider)
+        try {
+            cn.xuzf.tlg.core.diag.DiagLog.i("camera", "开始绑定相机")
+            val provider = ProcessCameraProvider.getInstance(context).get()
+            val preview = Preview.Builder().build().also {
+                it.setSurfaceProvider(previewView.surfaceProvider)
+            }
+            val analysis = ImageAnalysis.Builder()
+                .setTargetResolution(Size(640, 480))
+                .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                .build()
+            val executor = Executors.newSingleThreadExecutor()
+            analysis.setAnalyzer(executor, analyzer)
+            analyzer.callback = onFrame
+            provider.unbindAll()
+            provider.bindToLifecycle(lifecycleOwner, CameraSelector.DEFAULT_BACK_CAMERA, preview, analysis)
+            cn.xuzf.tlg.core.diag.DiagLog.i("camera", "相机绑定成功；native=${NativeBridge.isLoaded}")
+        } catch (t: Throwable) {
+            // 权限被系统回收 / 相机被占用 / 设备不支持，都要给提示而不是闪退
+            cn.xuzf.tlg.core.diag.DiagLog.e("camera", "相机绑定失败", t)
+            cameraError = when (t) {
+                is SecurityException -> "相机权限被拒绝。请在系统设置里给「跑道守卫」授予相机权限。"
+                is IllegalStateException ->
+                    "相机可能被其它应用占用（如微信视频、扫码）。请清空后台后重试。"
+                else -> "相机无法启动：${t.javaClass.simpleName}。请重启应用或检查系统权限设置。"
+            }
         }
-        val analysis = ImageAnalysis.Builder()
-            .setTargetResolution(Size(640, 480))
-            .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-            .build()
-        analysis.setAnalyzer(Executors.newSingleThreadExecutor(), analyzer)
-        analyzer.callback = onFrame
-        provider.unbindAll()
-        provider.bindToLifecycle(lifecycleOwner, CameraSelector.DEFAULT_BACK_CAMERA, preview, analysis)
     }
 
     var showSettings by remember { mutableStateOf(false) }
@@ -224,6 +240,18 @@ fun CameraScreen(params: ParamStore, alert: AlertManager, analyzer: FrameAnalyze
                     val x1 = w * b.x1; val y1 = h * b.y1
                     drawRect(AmberC, topLeft = Offset(x0, y0), size = CSize(x1 - x0, y1 - y0), style = Stroke(width = 6f))
                 }
+            }
+        }
+
+        // 相机错误信息（绑定失败时显示，不再静默闪退）
+        cameraError?.let { msg ->
+            Surface(
+                color = DangerC.copy(alpha = 0.92f),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.align(Alignment.Center).padding(24.dp)
+            ) {
+                Text(msg, color = Color.White, fontSize = 15.sp,
+                    modifier = Modifier.padding(20.dp))
             }
         }
 
@@ -271,6 +299,7 @@ fun CameraScreen(params: ParamStore, alert: AlertManager, analyzer: FrameAnalyze
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsSheet(params: ParamStore, alert: AlertManager, onClose: () -> Unit) {
+    val context = LocalContext.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(
         onDismissRequest = onClose,
@@ -301,6 +330,11 @@ fun SettingsSheet(params: ParamStore, alert: AlertManager, onClose: () -> Unit) 
             Spacer(Modifier.height(12.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedButton(onClick = { params.resetAll() }) { Text("恢复推荐值") }
+                OutlinedButton(onClick = {
+                    val f = cn.xuzf.tlg.core.diag.DiagLog.file(context)
+                    if (f != null) cn.xuzf.tlg.core.diag.DiagLog.i("export", "用户导出日志 ${f.length()} 字节")
+                    else cn.xuzf.tlg.core.diag.DiagLog.i("export", "暂无日志")
+                }) { Text("导出诊断日志") }
                 OutlinedButton(onClick = onClose) { Text("完成") }
             }
         }

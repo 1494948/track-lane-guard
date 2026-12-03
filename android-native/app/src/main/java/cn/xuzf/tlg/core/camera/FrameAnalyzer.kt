@@ -33,33 +33,56 @@ class FrameAnalyzer : ImageAnalysis.Analyzer {
         val inferMs: Int
     )
 
+    /** 连续失败达到阈值就停掉分析，只留预览 —— 防止坏帧反复触发崩溃 */
+    private var consecutiveFailures = 0
+    private var stopped = false
+    private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+
     override fun analyze(image: ImageProxy) {
-        if (busy) {
+        if (stopped || busy) {
             image.close()
             return
         }
         busy = true
+        val w = image.width
+        val h = image.height
         try {
-            val w = image.width
-            val h = image.height
-            val rgb = yuvToRgb(image) ?: run {
-                image.close(); busy = false; return
+            val rgb = yuvToRgb(image)
+            if (rgb == null) {
+                if (firstFrameLogged.compareAndSet(false, true)) {
+                    cn.xuzf.tlg.core.diag.DiagLog.e("frame", "第 1 帧 YUV 转换失败，格式=${image.format}，已跳过")
+                }
+                return
             }
-            val out = NativeBridge.process(rgb, w, h)
-            callback?.invoke(
-                FrameResult(
-                    boxCount = out[0].toInt(),
-                    x0 = out[1], y0 = out[2], x1 = out[3], y1 = out[4],
-                    score = out[5], cls = out[6].toInt(),
-                    trackP = out[7],
-                    inferMs = NativeBridge.lastInferMs()
-                )
+            // 关键修复：走 processSafe，native 未加载时不调 external 方法
+            val out = NativeBridge.processSafe(rgb, w, h)
+            val result = FrameResult(
+                boxCount = out[0].toInt(),
+                x0 = out[1], y0 = out[2], x1 = out[3], y1 = out[4],
+                score = out[5], cls = out[6].toInt(),
+                trackP = out[7],
+                inferMs = NativeBridge.lastInferMsSafe()
             )
+            consecutiveFailures = 0
+            if (firstFrameLogged.compareAndSet(false, true)) {
+                cn.xuzf.tlg.core.diag.DiagLog.i("frame", "首帧分析成功 ${w}x${h}，native=${NativeBridge.isLoaded}")
+            }
+            // 切回主线程再更新 Compose 状态，避免跨线程写入
+            mainHandler.post { callback?.invoke(result) }
+        } catch (t: Throwable) {
+            consecutiveFailures++
+            cn.xuzf.tlg.core.diag.DiagLog.e("frame", "分析异常（连续 $consecutiveFailures 次，${w}x${h}）", t)
+            if (consecutiveFailures >= 5) {
+                stopped = true
+                cn.xuzf.tlg.core.diag.DiagLog.e("frame", "连续失败 5 次，已停止帧分析，仅保留预览")
+            }
         } finally {
             image.close()
             busy = false
         }
     }
+
+    private val firstFrameLogged = java.util.concurrent.atomic.AtomicBoolean(false)
 
     /**
      * YUV_420_888 → RGB888。
@@ -87,6 +110,18 @@ class FrameAnalyzer : ImageAnalysis.Analyzer {
         val yBytes = ByteArray(yBuf.remaining()).also { yBuf.get(it); yBuf.rewind() }
         val uBytes = ByteArray(uBuf.remaining()).also { uBuf.get(it); uBuf.rewind() }
         val vBytes = ByteArray(vBuf.remaining()).also { vBuf.get(it); vBuf.rewind() }
+
+        // 边界校验：部分定制 ROM 的 plane 实际长度小于 rowStride*height，
+        // 直接索引会 ArrayIndexOutOfBounds 崩掉整个进程。这里先校验、不满足就跳过该帧。
+        val needY = (h - 1) * yRow + w
+        val needUv = ((h - 1) / 2) * uRow + ((w - 1) / 2) * uPix + 1
+        val needVv = ((h - 1) / 2) * vRow + ((w - 1) / 2) * vPix + 1
+        if (yBytes.size < needY || uBytes.size < needUv || vBytes.size < needVv) {
+            cn.xuzf.tlg.core.diag.DiagLog.e("yuv",
+                "plane 长度不足 y=${yBytes.size}/$needY u=${uBytes.size}/$needUv v=${vBytes.size}/$needVv " +
+                    "row=$yRow/$uRow/$vRow pix=$uPix/$vPix ${w}x${h}")
+            return null
+        }
 
         val out = ByteArray(w * h * 3)
         for (j in 0 until h) {

@@ -12,8 +12,8 @@ android {
         applicationId = "cn.xuzf.tlg.core"
         minSdk = 26
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0.0-native"
+        versionCode = 2
+        versionName = "1.0.1-native"
 
         // 只出 arm64：现代 Android 机均为 arm64，体积省约 60%（见 NATIVE-ANDROID.md）
         ndk {

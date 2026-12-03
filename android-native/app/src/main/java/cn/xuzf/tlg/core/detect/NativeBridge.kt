@@ -15,11 +15,24 @@ object NativeBridge {
     val isLoaded: Boolean get() = loaded
 
     init {
-        runCatching {
+        try {
             System.loadLibrary("tlg-native")
             loaded = true
+        } catch (t: Throwable) {
+            // 关键：so 加载失败时不能让调用方继续调 external 方法，
+            // 那会抛 UnsatisfiedLinkError（Error，try/catch Exception 拦不住）直接杀进程。
+            loaded = false
+            cn.xuzf.tlg.core.diag.DiagLog.e("native", "so 加载失败，已切换到规则模式", t)
         }
     }
+
+    /** 未加载时返回安全默认值，绝不调用 external */
+    fun processSafe(rgb: ByteArray, w: Int, h: Int): FloatArray {
+        if (!loaded) return floatArrayOf(0f, 0f, 0f, 0f, 0f, 0f, -1f, 0.5f)
+        return process(rgb, w, h)
+    }
+
+    fun lastInferMsSafe(): Int = if (loaded) lastInferMs() else 0
 
     /** 模型加载。param/bin 需为可读路径（assets 要先复制到 cache） */
     external fun loadModel(
