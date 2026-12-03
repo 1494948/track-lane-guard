@@ -271,3 +271,17 @@ node robustness.js
        NDK 路径走环境变量 `ANDROID_NDK_HOME`
     6. `when` 是 Kotlin 硬关键字，不能作参数名
   - 待办：模型转换（`tools/convert_model.py`）、真机验证（本机无设备）
+- 2026-12-03 · **原生版 v1.0.1-native：摄像头闪退防御性加固 + 诊断日志**
+  - 用户报告：澎湃OS 3 上打开相机/调用摄像头的应用，能看到画面后随即闪退
+  - 诊断规范约束：`adb devices` 为空、无 logcat → **无法建立红灯复现循环**，
+    按 `diagnosing-bugs` 不得声称已确认根因。分析见 `android-native/DIAGNOSIS-CAMERA.md`
+  - 5 个可证伪假设按概率排序：H1 系统层 ROM 缺陷（有外部证据：HyperOS 3 多机型
+    相机崩溃及官方修复记录）／H2 第一帧 native 崩溃（最符合"有画面后随即闪退"时间线）／
+    H3 YUV plane 越界／H4 CameraX 绑定异常未捕获／H5 Compose 跨线程状态写入
+  - H1 是一票否决项：**若系统自带相机也闪退，属 ROM 层问题，改代码无效**
+  - 防御性修复（覆盖全部高概率点，不依赖根因确认）：
+    so 加载失败熔断（不再调 external，避免 UnsatisfiedLinkError）、
+    帧分析 catch(Throwable)+连续失败 5 次停分析、YUV plane 长度预校验、
+    CameraX 绑定 try/catch + 中文提示、回调切主线程
+  - 新增 `DiagLog`：所有日志带 `[TLG-DIAG]` 前缀并落盘，设置页可导出（无需 root/adb）
+  - 构建通过，Release v1.0.1-native 已上传（APK 20.5 MB，MD5 `f64d6fb6…`）；提交 `6845cd3`
